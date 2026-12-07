@@ -3,7 +3,7 @@
 // the network, one connection at a time, idle without a game, files routed by saveId, heartbeat for the game.
 
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -249,4 +249,66 @@ test("director: an older Mission Board without a heartbeat still gets a connecti
       assert.equal(g.director.current().state, "idle");
     } finally { await rm(g.exchangeDirectory, { recursive: true, force: true }); }
   } finally { await rm(f.exchangeDirectory, { recursive: true, force: true }); }
+});
+
+// Game 42.23 (Bridge 0.3.7): the game writes into Zomboid/mod_storage/knoxmissionboard/KnoxRelay. The director follows
+// the folder with the fresh game heartbeat and keeps its own heartbeat in every folder the game made.
+test("director: follows the game into its 42.23 folder and back, heartbeat in both", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "knox-director-4223-"));
+  try {
+    const oldRoot = path.join(home, "Zomboid", "Lua", "KnoxRelay");
+    const storage = path.join(home, "Zomboid", "mod_storage", "knoxmissionboard");
+    const newRoot = path.join(storage, "KnoxRelay");
+    const oldPaths = queuePaths(oldRoot); const newPaths = queuePaths(newRoot);
+    await ensureQueueDirectories(oldPaths);
+    const runner = new FakeRunner();
+    const folders: (string | undefined)[] = [];
+    const start = runner.start.bind(runner);
+    runner.start = async (connection, options) => { folders.push(options.exchangeDirectory); return start(connection, options); };
+    let now = Date.now();
+    const director = new BridgeDirector({ exchangeDirectory: oldRoot, gameDirectories: [newRoot], runner, bridgeVersion: "0.3.7",
+      connections: async () => [metadata(A)], clock: () => now });
+    const writeGame = async (paths: typeof oldPaths, at = now) => {
+      await mkdir(paths.gameTelemetry, { recursive: true });
+      const file = path.join(paths.gameTelemetry, GAME_HEARTBEAT_FILE);
+      await writeFile(file, JSON.stringify(beat({ networkId: "netA" })));
+      await utimes(file, at / 1000, at / 1000);
+    };
+    const newBeat = path.join(newPaths.bridgePending, BRIDGE_HEARTBEAT_FILE);
+
+    // Before 42.23 ran: no new folder, nothing written there, the connection on the old folder.
+    await writeGame(oldPaths);
+    await director.tick();
+    assert.equal(runner.running, "conn-a");
+    assert.deepEqual(folders, [undefined], "the old folder is the connection's own");
+    assert.equal(await stat(storage).then(() => true, () => false), false, "the Bridge never makes the game's folder");
+
+    // The game on 42.23: its heartbeat in the new folder only. The connection restarts there.
+    now += 20_000;
+    await writeGame(newPaths);
+    await director.tick();
+    assert.deepEqual(runner.events, ["start conn-a", "stop conn-a", "start conn-a"]);
+    assert.deepEqual(folders, [undefined, newRoot]);
+    assert.equal(director.gameDirectory, newRoot);
+    assert.equal(director.current().exchangeDirectory, newRoot, "the window shows the folder in use");
+    assert.equal(JSON.parse(await readFile(newBeat, "utf8")).state, "active", "the Bridge heartbeat is in the new folder too");
+    assert.equal(JSON.parse(await readFile(path.join(oldPaths.bridgePending, BRIDGE_HEARTBEAT_FILE), "utf8")).state, "active");
+
+    // No game: idle, and the folder stays the last one used.
+    now += 20_000;
+    await director.tick();
+    assert.equal(runner.running, undefined);
+    assert.equal(director.gameDirectory, newRoot);
+
+    // Back on Stable: the heartbeat in the old folder again; both folders fresh: the newer one wins.
+    now += 1000;
+    await writeGame(newPaths, now - 5000);
+    await writeGame(oldPaths, now);
+    await director.tick();
+    assert.equal(runner.running, "conn-a");
+    assert.equal(folders[folders.length - 1], undefined, "back on the old folder");
+
+    await director.stop();
+    assert.equal(JSON.parse(await readFile(newBeat, "utf8")).state, "stopped", "closing tells both folders");
+  } finally { await rm(home, { recursive: true, force: true }); }
 });

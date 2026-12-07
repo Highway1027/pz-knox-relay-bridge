@@ -64,7 +64,7 @@ Create this shareable archive on Windows with `node scripts/package-mac-source.m
 
 The actual unsigned Windows cross-build attempt (`electron-builder --mac dir --x64 --arm64`) was rejected by Electron Builder 26.15.3: "Build for macOS is supported only on macOS". No Mac `.app` was produced on Windows. The helper instead builds x64 on Intel or arm64 on Apple Silicon (including under Rosetta), without a DMG. Mac runtime verification remains pending.
 
-The normal exchange folder is detected as `<home>/Zomboid/Lua/KnoxRelay`.
+The normal exchange folder is detected as `<home>/Zomboid/Lua/KnoxRelay`. From game 42.23 (Bridge 0.3.7) the game writes to `<home>/Zomboid/mod_storage/knoxmissionboard/KnoxRelay` instead; the Bridge watches both and runs on the one where the game heartbeat is fresh.
 
 ```bash
 npm install

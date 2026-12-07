@@ -3,8 +3,12 @@
 // The desktop Bridge follows the game instead of running whichever connection was started by hand: every second it
 // looks at the game heartbeat, runs the one connection for the save's network (switching after the call in flight),
 // stays idle without a game, and writes its own heartbeat for the game. KnoxGameLink holds the rules.
+// Game 42.23 (Bridge 0.3.7): the game may write into a second folder (Zomboid/mod_storage/knoxmissionboard/KnoxRelay,
+// options.gameDirectories). The director looks for the game heartbeat in every folder, runs the connection on the
+// folder where it is fresh (switching after the call in flight), and writes its own heartbeat into each folder that
+// exists, so an old one in the new folder never hides a fresh one. Its own state stays in the main folder.
 
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { atomicWriteJson, ensureQueueDirectories, queuePaths } from "../files/KnoxQueue.js";
 import { SAVE_ID_PATTERN } from "../protocol/KnoxValidators.js";
@@ -54,6 +58,14 @@ export interface DirectorOptions {
   // False while there is no Project Zomboid user folder (the Bridge then writes nothing).
   ready?: () => Promise<boolean>;
   clock?: () => number;
+  // Game 42.23: more folders the game may write into (the automatic folder only). Used once their parent exists.
+  gameDirectories?: string[];
+}
+
+interface GameRoot { directory: string; paths: ReturnType<typeof queuePaths> }
+
+async function isFolder(directory: string): Promise<boolean> {
+  try { return (await stat(directory)).isDirectory(); } catch { return false; }
 }
 
 async function mtimeOf(filePath: string): Promise<number | undefined> {
@@ -71,6 +83,10 @@ export function gameEnded(previous: LinkDecision, next: LinkDecision): string | 
 
 export class BridgeDirector {
   private readonly paths;
+  private readonly roots: GameRoot[];
+  // The folder the game uses now (the last one with a fresh heartbeat); the running connection's folder.
+  private gameRoot: string;
+  private activeRoot?: string;
   private timer?: NodeJS.Timeout;
   private busy?: Promise<void>;
   private stopped = false;
@@ -85,17 +101,21 @@ export class BridgeDirector {
   private lastBeatAt = 0;
   private lastBeatKey = "";
   private lastStatusKey = "";
-  private heartbeatCache?: { mtime: number; sighting: GameSighting };
-  private legacySave?: { mtime: number; saveId?: string };
+  private readonly heartbeatCache = new Map<string, { mtime: number; sighting: GameSighting }>();
+  private readonly legacySave = new Map<string, { mtime: number; saveId?: string }>();
   private badHeartbeatReported = false;
   private status: DirectorStatus;
 
   constructor(private readonly options: DirectorOptions) {
     this.paths = queuePaths(options.exchangeDirectory);
+    this.roots = [options.exchangeDirectory, ...(options.gameDirectories ?? [])].map((directory) => ({ directory, paths: queuePaths(directory) }));
+    this.gameRoot = options.exchangeDirectory;
     this.status = { state: "idle", exchangeDirectory: options.exchangeDirectory };
   }
 
   get exchangeDirectory(): string { return this.options.exchangeDirectory; }
+  // Game 42.23: the folder the game uses now (the main folder until a heartbeat is seen elsewhere).
+  get gameDirectory(): string { return this.gameRoot; }
   current(): DirectorStatus { return { ...this.status }; }
 
   start(): void {
@@ -115,6 +135,7 @@ export class BridgeDirector {
     if (this.activeId) await this.options.runner.stopAndWait(this.activeId);
     this.activeId = undefined;
     this.activeName = undefined;
+    this.activeRoot = undefined;
     if (this.beat > 0) await this.writeBeat([], true).catch(() => undefined);
     this.publish({ state: "stopped", exchangeDirectory: this.options.exchangeDirectory });
   }
@@ -148,12 +169,15 @@ export class BridgeDirector {
     const target = decision.state === "active" ? metadata.find((item) => item.id === decision.connection?.id) : undefined;
     const ended = gameEnded(previous, decision);
     if (decision.state !== "idle") this.lastGame = undefined;
-    if (this.activeId && this.activeId !== target?.id) {
-      this.log("INFO", `Stopping ${this.activeName ?? "the running connection"} after the call in flight`);
+    const moved = this.activeId !== undefined && this.activeId === target?.id && this.activeRoot !== this.gameRoot;
+    if (this.activeId && (this.activeId !== target?.id || moved)) {
+      this.log("INFO", moved ? `The game uses ${this.gameRoot} now: restarting ${this.activeName ?? "the connection"} there after the call in flight`
+        : `Stopping ${this.activeName ?? "the running connection"} after the call in flight`);
       const result = await this.options.runner.stopAndWait(this.activeId, ended);
       if (result && decision.state === "idle") this.lastGame = { ...result, endedAt: now };
       this.activeId = undefined;
       this.activeName = undefined;
+      this.activeRoot = undefined;
     } else if (this.activeId && ended) {
       await this.options.runner.reportGameEnded?.(this.activeId, ended);
     }
@@ -163,7 +187,7 @@ export class BridgeDirector {
     const error = target && this.startError?.id === target.id ? this.startError.message : undefined;
     await this.maybeBeat(connections, now, error);
     this.publish({
-      state: error ? "error" : decision.state, exchangeDirectory: this.options.exchangeDirectory,
+      state: error ? "error" : decision.state, exchangeDirectory: this.gameRoot,
       ...(decision.saveId ? { saveId: decision.saveId } : {}), ...(decision.networkId ? { networkId: decision.networkId } : {}),
       ...(sighting.kind === "heartbeat" ? { mode: sighting.heartbeat.mode } : {}), ...(decision.legacy ? { legacy: true } : {}),
       ...(this.activeId ? { activeConnectionId: this.activeId, activeName: this.activeName } : {}), ...(error ? { lastError: error } : {}),
@@ -176,9 +200,11 @@ export class BridgeDirector {
     const networkId = target.networkId;
     // Read at every file: the decision changes (legacy, the save map) while the connection runs.
     const route = (saveId: string | undefined) => routesTo(this.known, networkId, saveId, this.decision);
-    const state = await this.options.runner.start(target, { route });
+    const directory = this.gameRoot;
+    const state = await this.options.runner.start(target, { route, ...(directory !== this.options.exchangeDirectory ? { exchangeDirectory: directory } : {}) });
     if (state.state === "running") {
       this.activeId = target.id;
+      this.activeRoot = directory;
       this.activeName = target.name;
       this.startError = undefined;
       this.log("INFO", `Running ${target.name} for ${this.decision.saveId ?? "the game"}`);
@@ -197,41 +223,63 @@ export class BridgeDirector {
     this.log("INFO", text);
   }
 
-  // The game heartbeat when fresh; else an older Mission Board's fresh telemetry; else nothing.
+  // Game 42.23: every folder is looked at; a fresh heartbeat beats an older board's telemetry, and between two of a
+  // kind the newer file wins. The winner's folder becomes the game's folder; with no game it stays as it was.
   private async sight(now: number): Promise<GameSighting> {
-    const heartbeatPath = path.join(this.paths.gameTelemetry, GAME_HEARTBEAT_FILE);
+    let best: { root: GameRoot; sighting: GameSighting; mtime: number } | undefined;
+    for (const root of this.roots) {
+      const found = await this.sightIn(root, now);
+      if (found.sighting.kind === "none") continue;
+      const rank = (item: { sighting: GameSighting }) => (item.sighting.kind === "heartbeat" ? 1 : 0);
+      if (!best || rank(found) > rank(best) || (rank(found) === rank(best) && found.mtime > best.mtime)) best = { root, ...found };
+    }
+    if (!best) return { kind: "none" };
+    if (best.root.directory !== this.gameRoot) {
+      this.gameRoot = best.root.directory;
+      this.log("INFO", `The game writes to ${this.gameRoot}`);
+    }
+    return best.sighting;
+  }
+
+  // One folder: the game heartbeat when fresh; else an older Mission Board's fresh telemetry; else nothing.
+  private async sightIn(root: GameRoot, now: number): Promise<{ sighting: GameSighting; mtime: number }> {
+    const none = { sighting: { kind: "none" } as GameSighting, mtime: 0 };
+    const heartbeatPath = path.join(root.paths.gameTelemetry, GAME_HEARTBEAT_FILE);
     const heartbeatTime = await mtimeOf(heartbeatPath);
     if (heartbeatTime !== undefined && now - heartbeatTime <= GAME_FRESH_MS) {
       try {
         const sighting: GameSighting = { kind: "heartbeat", heartbeat: parseGameHeartbeat(JSON.parse(await readFile(heartbeatPath, "utf8"))) };
-        this.heartbeatCache = { mtime: heartbeatTime, sighting };
+        this.heartbeatCache.set(root.directory, { mtime: heartbeatTime, sighting });
         this.badHeartbeatReported = false;
-        return sighting;
+        return { sighting, mtime: heartbeatTime };
       } catch (error) {
         // Half-written or malformed: keep the last good one for this tick.
         if (!this.badHeartbeatReported) this.log("ERROR", `${GAME_HEARTBEAT_FILE}: ${error instanceof Error ? error.message : String(error)}`);
         this.badHeartbeatReported = true;
-        if (this.heartbeatCache && now - this.heartbeatCache.mtime <= GAME_FRESH_MS) return this.heartbeatCache.sighting;
-        return { kind: "none" };
+        const cached = this.heartbeatCache.get(root.directory);
+        if (cached && now - cached.mtime <= GAME_FRESH_MS) return { sighting: cached.sighting, mtime: cached.mtime };
+        return none;
       }
     }
-    const telemetryPath = path.join(this.paths.gameTelemetry, "current.json");
+    const telemetryPath = path.join(root.paths.gameTelemetry, "current.json");
     const telemetryTime = await mtimeOf(telemetryPath);
-    if (telemetryTime === undefined || now - telemetryTime > LEGACY_TELEMETRY_FRESH_MS) return { kind: "none" };
+    if (telemetryTime === undefined || now - telemetryTime > LEGACY_TELEMETRY_FRESH_MS) return none;
     // A Mission Board with a heartbeat that just quit also leaves fresh telemetry behind: only an older board (no
     // heartbeat file, or one far older than the telemetry) counts.
-    if (heartbeatTime !== undefined && heartbeatTime >= telemetryTime - GAME_FRESH_MS) return { kind: "none" };
-    if (this.legacySave?.mtime !== telemetryTime) {
-      let saveId = this.legacySave?.saveId;
+    if (heartbeatTime !== undefined && heartbeatTime >= telemetryTime - GAME_FRESH_MS) return none;
+    const legacy = this.legacySave.get(root.directory);
+    if (legacy?.mtime !== telemetryTime) {
+      let saveId = legacy?.saveId;
       try {
         const snapshotSave = (JSON.parse(await readFile(telemetryPath, "utf8")) as { payload?: { snapshot?: { saveId?: unknown } } }).payload?.snapshot?.saveId;
         if (typeof snapshotSave === "string" && SAVE_ID_PATTERN.test(snapshotSave)) saveId = snapshotSave;
       } catch {
         // Being written: the next tick reads it.
       }
-      this.legacySave = { mtime: telemetryTime, ...(saveId ? { saveId } : {}) };
+      this.legacySave.set(root.directory, { mtime: telemetryTime, ...(saveId ? { saveId } : {}) });
     }
-    return { kind: "legacy", ...(this.legacySave.saveId ? { saveId: this.legacySave.saveId } : {}) };
+    const saveId = this.legacySave.get(root.directory)?.saveId;
+    return { sighting: { kind: "legacy", ...(saveId ? { saveId } : {}) }, mtime: telemetryTime };
   }
 
   private async maybeBeat(connections: LinkConnection[], now: number, error: string | undefined): Promise<void> {
@@ -249,8 +297,18 @@ export class BridgeDirector {
   private async writeBeat(connections: LinkConnection[], stopped: boolean, error?: string): Promise<void> {
     this.beat += 1;
     const message = error ? `The Bridge cannot start ${this.decision.connection?.name ?? "the connection"}: ${error.split("\n")[0]}` : undefined;
-    await atomicWriteJson(path.join(this.paths.bridgePending, BRIDGE_HEARTBEAT_FILE),
-      bridgeHeartbeat(this.beat, this.options.bridgeVersion, this.decision, connections, { stopped, ...(message ? { error: message } : {}) }));
+    const content = bridgeHeartbeat(this.beat, this.options.bridgeVersion, this.decision, connections, { stopped, ...(message ? { error: message } : {}) });
+    await atomicWriteJson(path.join(this.paths.bridgePending, BRIDGE_HEARTBEAT_FILE), content);
+    // Game 42.23: also in each other folder the game has made (its parent exists), so the game never reads an old one.
+    for (const root of this.roots.slice(1)) {
+      if (!(await isFolder(path.dirname(root.directory)))) continue;
+      try {
+        await mkdir(root.paths.bridgePending, { recursive: true });
+        await atomicWriteJson(path.join(root.paths.bridgePending, BRIDGE_HEARTBEAT_FILE), content);
+      } catch {
+        // PZ had the file open; next beat.
+      }
+    }
   }
 
   private publish(status: DirectorStatus): void {

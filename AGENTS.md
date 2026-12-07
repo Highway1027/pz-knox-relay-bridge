@@ -8,7 +8,7 @@ Paths below use `<drive>`: `D:` on Tim's desktop, `C:` on his other PCs.
 
 ## What this repo is
 
-Electron desktop app (TypeScript) that carries messages between Project Zomboid's local exchange files (`<home>/Zomboid/Lua/KnoxRelay`) and the Knox backend over HTTPS. **Transport only**: it validates and relays, but owns no gameplay, mission, location or reward decisions (those belong to the Connector and the backend). Users: Tim (Windows) and Rodi (Mac).
+Electron desktop app (TypeScript) that carries messages between Project Zomboid's local exchange files (`<home>/Zomboid/Lua/KnoxRelay`; from game 42.23 the game writes to `<home>/Zomboid/mod_storage/knoxmissionboard/KnoxRelay` and the Bridge follows the folder with the fresh game heartbeat, `BridgeDirector`) and the Knox backend over HTTPS. **Transport only**: it validates and relays, but owns no gameplay, mission, location or reward decisions (those belong to the Connector and the backend). Users: Tim (Windows) and Rodi (Mac).
 
 Other parts: Connector (PZ Lua, gameplay authority) in `<drive>:\Game mods\Zomboid\Knox Mission Board`; webapp and backend in `<drive>:\Webapps\wildshape-tracker`.
 

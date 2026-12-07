@@ -9,7 +9,7 @@ import { ConnectionStore, type SecretVault } from "./ConnectionStore.js";
 import { parseConnectionImport, unknownEndpointHosts } from "./ConnectionTypes.js";
 import { checkZipFile } from "./ZipGuard.js";
 import { BridgeRuntimeManager } from "./BridgeRuntimeManager.js";
-import { DEFAULT_CONFIG, automaticPzDirectory, resolveExchangeDirectory } from "../config/KnoxBridgeConfig.js";
+import { DEFAULT_CONFIG, automaticPzDirectory, modStorageExchangeDirectory, resolveExchangeDirectory } from "../config/KnoxBridgeConfig.js";
 import { BridgeDirector, type DirectorStatus } from "./BridgeDirector.js";
 import { stat } from "node:fs/promises";
 import { AutoUpdater, type CheckResult } from "./AutoUpdater.js";
@@ -116,6 +116,8 @@ async function refreshDirectors(): Promise<void> {
     if (directors.has(directory)) continue;
     const director = new BridgeDirector({
       exchangeDirectory: directory, runner: runtime, bridgeVersion: launcher?.version ?? app.getVersion(),
+      // Game 42.23: the automatic folder also follows the game into Zomboid/mod_storage/knoxmissionboard/KnoxRelay.
+      ...(automatic ? { gameDirectories: [modStorageExchangeDirectory()] } : {}),
       connections: async () => (await store.list()).filter((connection) => exchangeOf(connection.exchangeRootOverride).directory === directory),
       ready: async () => !automatic || isDirectory(automaticPzDirectory()),
       log: (level, message) => sendToWindow("runtime:log", BRIDGE_LOG_ID, { timestamp: new Date().toISOString(), level, message }),
