@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { automaticExchangeDirectory, loadConfig, resolveExchangeDirectory } from "../src/config/KnoxBridgeConfig.js";
+import { automaticExchangeDirectory, loadConfig, modStorageExchangeDirectory, resolveExchangeDirectory } from "../src/config/KnoxBridgeConfig.js";
 import { startupDiagnostics } from "../src/diagnostics/KnoxDiagnostics.js";
 import { credentialsConfigured, ensureCredentials } from "../src/setup/KnoxSetup.js";
 
@@ -14,6 +14,9 @@ test("automatic paths use platform-safe separators for Windows, macOS, and Linux
   assert.equal(automaticExchangeDirectory("C:\\Users\\Alex", "win32"), "C:\\Users\\Alex\\Zomboid\\Lua\\KnoxRelay");
   assert.equal(automaticExchangeDirectory("/Users/alex", "darwin"), "/Users/alex/Zomboid/Lua/KnoxRelay");
   assert.equal(automaticExchangeDirectory("/home/alex", "linux"), "/home/alex/Zomboid/Lua/KnoxRelay");
+  // Game 42.23: the mod's own folder, mod id in lower case.
+  assert.equal(modStorageExchangeDirectory("C:\\Users\\Alex", "win32"), "C:\\Users\\Alex\\Zomboid\\mod_storage\\knoxmissionboard\\KnoxRelay");
+  assert.equal(modStorageExchangeDirectory("/home/alex", "linux"), "/home/alex/Zomboid/mod_storage/knoxmissionboard/KnoxRelay");
 });
 
 test("exchange precedence is environment, config, then automatic", () => {

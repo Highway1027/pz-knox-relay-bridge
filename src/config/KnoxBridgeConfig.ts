@@ -46,6 +46,21 @@ export function automaticExchangeDirectory(homeDirectory = os.homedir(), platfor
   return (platform === "win32" ? path.win32 : path.posix).join(automaticPzDirectory(homeDirectory, platform), "Lua", "KnoxRelay");
 }
 
+// Game 42.23 (Pre-Release since 04-12-2026) gives every mod its own folder, Zomboid/mod_storage/<mod id in lower
+// case>/, and sends the game's file calls there. Mission Board writes into <that>/KnoxRelay; it still reads files the
+// Bridge leaves in the old Zomboid/Lua/KnoxRelay when the new folder has none of that name. The Bridge follows the
+// folder where the game's heartbeat is fresh (BridgeDirector). Read in the 42.23 jar, 07-12-2026.
+export const MISSION_BOARD_STORAGE_ID = "knoxmissionboard";
+
+// The folder that exists once game 42.23 or later ran Mission Board (the Bridge never creates it).
+export function modStorageDirectory(homeDirectory = os.homedir(), platform = process.platform): string {
+  return (platform === "win32" ? path.win32 : path.posix).join(automaticPzDirectory(homeDirectory, platform), "mod_storage", MISSION_BOARD_STORAGE_ID);
+}
+
+export function modStorageExchangeDirectory(homeDirectory = os.homedir(), platform = process.platform): string {
+  return (platform === "win32" ? path.win32 : path.posix).join(modStorageDirectory(homeDirectory, platform), "KnoxRelay");
+}
+
 export const DEFAULT_CONFIG: KnoxBridgeConfig = {
   connectorVersion: "0.2.8",
   exchangeDirectory: automaticExchangeDirectory(),

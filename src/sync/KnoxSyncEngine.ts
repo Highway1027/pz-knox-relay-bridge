@@ -51,7 +51,8 @@ const isMissionState = (message: { type: string }): message is MissionStateMessa
 // Desktop 0.3.3: what happened when the game of a save stopped (see finishGame).
 export interface GameEndResult { saveId: string; told: boolean; waiting: number }
 
-export interface KnoxSyncEngineOptions { route?: (saveId: string | undefined) => boolean }
+// exchangeDirectory (game 42.23): the folder the game uses now, chosen by BridgeDirector; replaces the config's.
+export interface KnoxSyncEngineOptions { route?: (saveId: string | undefined) => boolean; exchangeDirectory?: string }
 
 // The mission as the backend sent it, plus this connection's network id and name.
 export function withFileIdentity(mission: ConnectorMission, config: Pick<KnoxBridgeConfig, "networkId" | "connectionName">): ConnectorMission & MissionFileIdentity {
@@ -121,7 +122,7 @@ export class KnoxSyncEngine {
     private readonly api: KnoxApiTransport = new KnoxApiClient(config),
     private readonly options: KnoxSyncEngineOptions = {},
   ) {
-    this.paths = queuePaths(config.exchangeDirectory);
+    this.paths = queuePaths(options.exchangeDirectory ?? config.exchangeDirectory);
   }
 
   async initialize(): Promise<void> {

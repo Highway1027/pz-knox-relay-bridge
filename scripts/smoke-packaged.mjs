@@ -14,6 +14,9 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const executable = path.join(repo, 'release', 'win-unpacked', 'Knox Relay Bridge.exe');
 const pzRoot = path.join(os.homedir(), 'Zomboid');
 const exchangeRoot = path.join(pzRoot, 'Lua', 'KnoxRelay');
+// Game 42.23: Mission Board's own folder (see the 42.23 phase).
+const storage = path.join(pzRoot, 'mod_storage', 'knoxmissionboard');
+const newRoot = path.join(storage, 'KnoxRelay');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const token = 'packaged-smoke-test-token';
 const report = { executable, pzRoot, exchangeRoot, launches: [], backend: 'local HTTP 503 fixture; no production traffic' };
@@ -120,7 +123,7 @@ async function launch(phase, action) {
     });
     await send('Runtime.enable');
     const evaluated = await send('Runtime.evaluate', {
-      expression: `(${action.toString()})(${JSON.stringify({ setup, exchangeRoot, secondRoot: path.join(artifacts, 'secondary-exchange') })})`,
+      expression: `(${action.toString()})(${JSON.stringify({ setup, exchangeRoot, newRoot, secondRoot: path.join(artifacts, 'secondary-exchange') })})`,
       awaitPromise: true, returnByValue: true,
     });
     assert.ok(!evaluated.exceptionDetails, evaluated.exceptionDetails?.exception?.description || 'UI evaluation failed');
@@ -222,6 +225,38 @@ try {
     if (!document.getElementById('game-status').textContent.includes('Waiting for Project Zomboid')) throw new Error('Idle status missing');
     return { connections: connections.length, idleWithoutGame: true };
   });
+  // Game 42.23 (Bridge 0.3.7): the game writes into Zomboid/mod_storage/knoxmissionboard/KnoxRelay. Only when that
+  // folder is not there yet (a real one belongs to the game: left alone), and removed again afterwards.
+  if (await stat(storage).then(() => true, () => false)) {
+    report.gameFolder4223 = 'skipped: Zomboid/mod_storage/knoxmissionboard already exists';
+  } else {
+    const newHeartbeat = path.join(newRoot, 'game-to-bridge', 'telemetry', 'heartbeat.json');
+    await mkdir(path.dirname(newHeartbeat), { recursive: true });
+    let beating4223 = true; let beats4223 = 0;
+    const loop4223 = (async () => {
+      while (beating4223) {
+        await writeFile(newHeartbeat, JSON.stringify({ protocolVersion: 1, beat: ++beats4223, saveId: 'save_packagedsmoke', mode: 'sp', networkId: setup.networkId, boardVersion: '0.62.4' }));
+        await delay(1000);
+      }
+    })();
+    try {
+      await launch('follow-game-into-4223-folder', async ({ newRoot }) => {
+        const until = async (test) => { for (let i = 0; i < 400; i++) { if (await test()) return; await new Promise((r) => setTimeout(r, 50)); } throw new Error('42.23 wait timed out'); };
+        await until(() => document.querySelectorAll('[data-open]').length === 2);
+        const connection = (await window.knox.list())[0];
+        await until(async () => (await window.knox.status(connection.id)).state === 'running');
+        const status = await window.knox.status(connection.id);
+        if (status.exchangeDirectory !== newRoot) throw new Error(`Connection runs on ${status.exchangeDirectory}, not the game's 42.23 folder`);
+        return { followsGameInto4223Folder: true };
+      });
+    } finally { beating4223 = false; await loop4223; }
+    const newBeat = JSON.parse(await readFile(path.join(newRoot, 'bridge-to-game', 'pending', 'knox_bridge.json'), 'utf8'));
+    assert.equal(newBeat.state, 'stopped', 'Closing the Bridge must tell the game in its 42.23 folder too');
+    await rm(storage, { recursive: true, force: true });
+    if ((await entries(path.join(pzRoot, 'mod_storage'))).length === 0) await rm(path.join(pzRoot, 'mod_storage'), { recursive: true, force: true });
+    report.gameFolder4223 = 'passed';
+    await removeBridgeFiles();
+  }
   assert.deepEqual(JSON.parse(await readFile(path.join(profile, 'connections.json'), 'utf8')).connections.map((item) => item.id), ids);
   for (const folder of ['game-to-bridge/pending', 'game-to-bridge/processed', 'game-to-bridge/failed', 'game-to-bridge/telemetry', 'bridge-to-game/pending', 'bridge-to-game/processed', 'state']) assert.ok((await stat(path.join(exchangeRoot, folder))).isDirectory());
   await removeBridgeFiles();

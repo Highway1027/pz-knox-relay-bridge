@@ -22,7 +22,8 @@ export class BridgeRuntimeManager {
   status(id: string): ConnectionRuntimeState { return this.active.get(id)?.state ?? { connectionId: id, state: "offline", backend: "unknown" }; }
   describe(connection: ConnectionMetadata): ConnectionRuntimeState {
     const state = this.status(connection.id); const exchange = resolveExchangeDirectory(connection.exchangeRootOverride ? { exchangeRoot: connection.exchangeRootOverride } : {});
-    return { ...state, exchangeDirectory: exchange.directory };
+    // A running connection reports the folder it uses (game 42.23: maybe the game's mod_storage folder).
+    return { ...state, exchangeDirectory: state.exchangeDirectory ?? exchange.directory };
   }
   private async config(connection: ConnectionMetadata): Promise<KnoxBridgeConfig> {
     // Also covers connections saved before HTTPS was enforced: refuse before the token is read.
@@ -36,7 +37,9 @@ export class BridgeRuntimeManager {
     const existing = this.active.get(connection.id);
     if (existing?.state.state === "running" || existing?.state.state === "starting" || existing?.state.state === "stopping") throw new Error("Connection is already running or transitioning");
     if (existing) this.active.delete(connection.id);
-    const exchange = resolveExchangeDirectory(connection.exchangeRootOverride ? { exchangeRoot: connection.exchangeRootOverride } : {});
+    const resolved = resolveExchangeDirectory(connection.exchangeRootOverride ? { exchangeRoot: connection.exchangeRootOverride } : {});
+    // Game 42.23: the director may hand over the game's new folder (mod_storage); the engine then uses that one.
+    const exchange = options.exchangeDirectory ? { directory: options.exchangeDirectory, source: `${resolved.source}, game folder` } : resolved;
     const logger = new KnoxLogger();
     const state: ConnectionRuntimeState = { connectionId: connection.id, state: "starting", backend: "unknown", exchangeDirectory: exchange.directory };
     const runtime: ActiveRuntime = { state, logger, stopped: false };
