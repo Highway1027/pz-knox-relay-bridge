@@ -34,6 +34,7 @@ On PowerShell with scripts disabled use `npm.cmd` instead of `npm`.
 - **After meaningful desktop changes** rebuild `release/win-unpacked` and leave the exe ready to double-click; run the packaged smoke test.
 - **Mac**: send `release/Knox Relay Bridge Source.zip` unchanged (keeps the executable bit); never re-zip with Explorer. Later versions reach Rodi as automatic updates.
 - Add or update tests in `tests/` for every behaviour change.
+- **This repo has no test page of its own** (27-12-2026): what Tim must test about the Bridge goes on the page of Knox Mission Board, because the Bridge only shows its work together with the mod and the webapp. Address: `docs/test-page.json` in that repo. How: `~/.claude/ai-setup/testing-format.md`. Checks an agent can do go to that repo's `docs/agent-tests.md`.
 
 ## Git and releases
 
